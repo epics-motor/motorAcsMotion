@@ -139,6 +139,33 @@ SPiiPlusController::SPiiPlusController(const char* ACSPortName, const char* asyn
 	profilePulsesUser_ = NULL;
 	profilePulsePositions_ = NULL;
 	maxProfilePoints_ = 0;
+	// Initialize arrays to avoid problems if the controller is offline during initialization
+	memset(motorFlags_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsInt32));
+	memset(motorFlagsX_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsInt32));
+	memset(faultStatus_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsInt32));
+	memset(encoderFault_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsInt32));
+	memset(encoder2Fault_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsInt32));
+	memset(axisStatus_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsInt32));
+	memset(motorStatus_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsInt32));
+	memset(encoderType_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsInt32));
+	memset(encoder2Type_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsInt32));
+	memset(stepperFactor_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsFloat64));
+	memset(encoderFactor_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsFloat64));
+	memset(encoder2Factor_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsFloat64));
+	memset(axisPosition_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsFloat64));
+	memset(encoderPosition_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsFloat64));
+	memset(referencePosition_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsFloat64));
+	memset(feedbackPosition_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsFloat64));
+	memset(feedback2Position_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsFloat64));
+	memset(virtualFeedbackPosition_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsFloat64));
+	memset(feedbackVelocity_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsFloat64));
+	memset(referenceOffset_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsFloat64));
+	memset(encoderOffset_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsFloat64));
+	memset(encoder2Offset_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsFloat64));
+	memset(absoluteEncoderOffset_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsFloat64));
+	memset(absoluteEncoder2Offset_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsFloat64));
+	memset(maxVelocity_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsFloat64));
+	memset(maxAcceleration_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsFloat64));
 	
 	// Query system info
 	cmd << "?VR";
@@ -742,6 +769,25 @@ SPiiPlusAxis::SPiiPlusAxis(SPiiPlusController *pC, int axisNo)
 {
 	// Initialize variables to avoid freeing random memory
 	profilePositionsUser_ = NULL;
+	// Initialize members to avoid problems if the controller is offline at initialization
+	moving_ = 0;
+	pegReady_ = 0;
+	dummy_ = 0;
+	open_ = 0;
+	micro_ = 0;
+	home_ = 0;
+	stepper_ = 0;
+	encloop_ = 0;
+	stepenc_ = 0;
+	brushl_ = 0;
+	brushok_ = 0;
+	phase2_ = 0;
+	defcon_ = 0;
+	linear_ = 0;
+	abscomm_ = 0;
+	hall_ = 0;
+	resolution_ = 1.0;
+	virtual_ = false;
 	
 	setIntegerParam(pC->motorStatusHasEncoder_, 1);
 	// Gain Support is required for setClosedLoop to be called

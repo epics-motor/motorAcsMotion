@@ -221,7 +221,7 @@ private:
 	int linear_;			// MFLAGS, bit 21
 	int abscomm_;			// MFLAGS, bit 22
 	int hall_;			// MFLAGS, bit 27
-	double resolution_;		// STEPF
+	double resolution_;		// STEPF or EFAC
 	bool virtual_;			// Is virtual axis
 	
 friend class SPiiPlusController;
