@@ -53,6 +53,7 @@ SPiiPlusController::SPiiPlusController(const char* ACSPortName, const char* asyn
 {
 	const char* ACSCommPortSuffix = "Comm";
 	char* ACSCommPortName;
+	asynStatus status;
 	// Don't connect to the asyn port associated with the controller's ip address, the comm class will do that
 	//asynStatus status = pasynOctetSyncIO->connect(asynPortName, 0, &pasynUserController_, NULL);
 	
@@ -166,22 +167,28 @@ SPiiPlusController::SPiiPlusController(const char* ACSPortName, const char* asyn
 	memset(absoluteEncoder2Offset_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsFloat64));
 	memset(maxVelocity_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsFloat64));
 	memset(maxAcceleration_, 0, SPIIPLUS_MAX_AXES*sizeof(epicsFloat64));
+	memset(firmwareVersion_, 0, MAX_MESSAGE_LEN*sizeof(char));
 	
-	// Query system info
-	cmd << "?VR";
-	pComm_->writeReadStr(cmd, firmwareVersion_);
-	setStringParam(SPiiPlusFWVersion_, firmwareVersion_);
-	
-	// Determine whether virtual axis feedback positions are supported
+	//
+	anyAxisVirtual_ = false;
 	virtualFeedbackPositionSupported_ = false;
-	pComm_->isVariableDefined(&virtualFeedbackPositionSupported_, "VPOS");
-	setIntegerParam(SPiiPlusVFdbkPosSupport_, virtualFeedbackPositionSupported_);
 	
 	// Create the axes and set them as not virtual
 	for (int index = 0; index < numAxes; index += 1)
 	{
 		new SPiiPlusAxis(this, index);
 		pAxes_[index]->virtual_ = false;
+	}
+	
+	// Read important parameters from the controller; nothing works if this fails
+	status = querySetupParameters();
+	if (status == asynSuccess) {
+		commsOK_ = true;
+		printf("%s:%s: Succesfully read setup parameters from controller\n", driverName, functionName);
+	} else {
+		//asynPrint(this->pasynUserSelf, ASYN_TRACE_ERROR, "%s:%s: Failed to read setup parameters from controller\n", driverName, functionName);
+		printf("%s:%s: Failed to read setup parameters from controller\n", driverName, functionName);
+		commsOK_ = false;
 	}
 	
 	// Parse the virtual axis list and set the listed axes as virtual
@@ -193,8 +200,8 @@ SPiiPlusController::SPiiPlusController(const char* ACSPortName, const char* asyn
 		for (char *p = epicsStrtok_r(tmpVirtualAxisList, ",", &strtok_rLast); p != NULL; p = epicsStrtok_r(NULL, ",", &strtok_rLast))
 		{
 			long index;
-			int status = epicsParseLong(p, &index, 10, NULL);
-			if (status != 0)
+			int parseStatus = epicsParseLong(p, &index, 10, NULL);
+			if (parseStatus != 0)
 			{
 				asynPrint(this->pasynUserSelf, ASYN_TRACE_ERROR, "%s:%s: Invalid virtual axis list axis \"%s\"; ignoring\n", driverName, functionName, p);
 				continue;
@@ -214,15 +221,61 @@ SPiiPlusController::SPiiPlusController(const char* ACSPortName, const char* asyn
 		anyAxisVirtual_ = false;
 	}
 	
-	// Query setup parameters
-	pComm_->getIntegerArray((char *)motorFlags_, "MFLAGS", 0, numAxes_-1, 0, 0);
-	pComm_->getDoubleArray((char *)stepperFactor_, "STEPF", 0, numAxes_-1, 0, 0);
-	pComm_->getDoubleArray((char *)encoderFactor_, "EFAC", 0, numAxes_-1, 0, 0);
-	pComm_->getDoubleArray((char *)encoder2Factor_, "E2FAC", 0, numAxes_-1, 0, 0);
-	pComm_->getIntegerArray((char *)encoderType_, "E_TYPE", 0, numAxes_-1, 0, 0);
-	pComm_->getIntegerArray((char *)encoder2Type_, "E2_TYPE", 0, numAxes_-1, 0, 0);
+	drvUser_ = (SPiiPlusDrvUser_t *) callocMustSucceed(1, sizeof(SPiiPlusDrvUser_t), functionName);
+	drvUser_->programName = "undefined";
+	drvUser_->len = -1;
 	
-	for (int index = 0; index < numAxes; index += 1)
+	this->startPoller(movingPollPeriod, idlePollPeriod, 2);
+	
+	// Create the event that wakes up the thread for profile moves
+	profileExecuteEvent_ = epicsEventMustCreate(epicsEventEmpty);
+	
+	// Create the thread that will execute profile moves
+	epicsThreadCreate("SPiiPlusProfile", 
+		epicsThreadPriorityLow,
+		epicsThreadGetStackSize(epicsThreadStackMedium),
+		(EPICSTHREADFUNC)SPiiPlusProfileThreadC, (void *)this);
+	
+	initialized_ = true;
+}
+
+
+asynStatus SPiiPlusController::querySetupParameters()
+{
+	asynStatus status;
+	std::stringstream cmd;
+	static const char *functionName="querySetupParameters";
+	
+	// Query system info
+	cmd << "?VR";
+	status = pComm_->writeReadStr(cmd, firmwareVersion_);
+	if (status == asynSuccess)
+		setStringParam(SPiiPlusFWVersion_, firmwareVersion_);
+	else
+		return status;
+	
+	// Determine whether virtual axis feedback positions are supported
+	status = pComm_->isVariableDefined(&virtualFeedbackPositionSupported_, "VPOS");
+	if (status == asynSuccess)
+		setIntegerParam(SPiiPlusVFdbkPosSupport_, virtualFeedbackPositionSupported_);
+	else
+		return status;
+	
+	// Query setup parameters
+	status = pComm_->getIntegerArray((char *)motorFlags_, "MFLAGS", 0, numAxes_-1, 0, 0);
+	if (status != asynSuccess) return status;
+	status = pComm_->getDoubleArray((char *)stepperFactor_, "STEPF", 0, numAxes_-1, 0, 0);
+	if (status != asynSuccess) return status;
+	status = pComm_->getDoubleArray((char *)encoderFactor_, "EFAC", 0, numAxes_-1, 0, 0);
+	if (status != asynSuccess) return status;
+	status = pComm_->getDoubleArray((char *)encoder2Factor_, "E2FAC", 0, numAxes_-1, 0, 0);
+	if (status != asynSuccess) return status;
+	status = pComm_->getIntegerArray((char *)encoderType_, "E_TYPE", 0, numAxes_-1, 0, 0);
+	if (status != asynSuccess) return status;
+	status = pComm_->getIntegerArray((char *)encoder2Type_, "E2_TYPE", 0, numAxes_-1, 0, 0);
+	if (status != asynSuccess) return status;
+	
+	for (int index = 0; index < numAxes_; index += 1)
 	{
 		// Parse the setup parameters
 		// Bit 0 is #DUMMY (dummy axis)
@@ -281,32 +334,16 @@ SPiiPlusController::SPiiPlusController(const char* ACSPortName, const char* asyn
 		{
 			// Clear encoder error so absolute encoder position will be valid
 			cmd << "FCLEAR " << index;
-			pComm_->writeReadAck(cmd);
-			
+			status = pComm_->writeReadAck(cmd);
+			if (status != asynSuccess) return status;
 		}
 		
 		// Initialize this variable to avoid freeing random memory
 		pAxes_[index]->fullProfilePositions_ = 0;
 	}
 	
-	drvUser_ = (SPiiPlusDrvUser_t *) callocMustSucceed(1, sizeof(SPiiPlusDrvUser_t), functionName);
-	drvUser_->programName = "undefined";
-	drvUser_->len = -1;
-	
-	this->startPoller(movingPollPeriod, idlePollPeriod, 2);
-	
-	// Create the event that wakes up the thread for profile moves
-	profileExecuteEvent_ = epicsEventMustCreate(epicsEventEmpty);
-	
-	// Create the thread that will execute profile moves
-	epicsThreadCreate("SPiiPlusProfile", 
-		epicsThreadPriorityLow,
-		epicsThreadGetStackSize(epicsThreadStackMedium),
-		(EPICSTHREADFUNC)SPiiPlusProfileThreadC, (void *)this);
-	
-	initialized_ = true;
+	return status;
 }
-
 
 asynStatus SPiiPlusController::drvUserCreate(asynUser *pasynUser,
                                        const char *drvInfo,
@@ -586,6 +623,12 @@ asynStatus SPiiPlusController::poll()
 	
 	asynPrint(this->pasynUserSelf, ASYN_TRACE_FLOW, "%s:%s: POLL_START\n", driverName, functionName);
 	
+	if (commsOK_ == false)
+	{
+		// Don't poll the controller if communication with the controller failed during initialization
+		return asynError;
+	}
+	
 	/* positions */
 	status = pComm_->getDoubleArray((char *)axisPosition_, "APOS", 0, numAxes_-1, 0, 0);
 	if (status != asynSuccess) return status;
@@ -801,6 +844,17 @@ asynStatus SPiiPlusAxis::poll(bool* moving)
 	//static const char *functionName = "poll";
 	std::stringstream cmd;
 	
+	if (pC_->commsOK_ == false)
+	{
+		// Set the problem bit and the comm err bit of the motor record
+		setIntegerParam(controller->motorStatusProblem_, 1);
+		setIntegerParam(controller->motorStatusCommsError_, 1);
+		// Report the motor as done moving so it doesn't get stuck in the moving state
+		*moving = false;
+		// Don't update any axis parameters if communication with the controller failed during initialization
+		return asynError;
+	}
+	
 	// APOS (queried in controller poll method)
 	setDoubleParam(controller->motorPosition_, (controller->axisPosition_[axisNo_] / resolution_));
 	
@@ -1009,6 +1063,12 @@ asynStatus SPiiPlusAxis::move(double position, int relative, double minVelocity,
 	double deviceUnits;
 	std::stringstream cmd;
 	
+	if (pC_->commsOK_ == false)
+	{
+		// Don't allow motion if the controller was offline during initialization
+		return asynError;
+	}
+	
 	//cmd << "XACC(" << axisNo_ << ")=" << ((acceleration + 10) * resolution_);
 	//status = writeReadAck(controller, cmd);
 	cmd << "ACC(" << axisNo_ << ")=" << (acceleration * resolution_);
@@ -1043,6 +1103,12 @@ asynStatus SPiiPlusAxis::moveVelocity(double minVelocity, double maxVelocity, do
 	double deviceUnits;
 	std::stringstream cmd;
 
+	if (pC_->commsOK_ == false)
+	{
+		// Don't allow motion if the controller was offline during initialization
+		return asynError;
+	}
+
 	cmd << "ACC(" << axisNo_ << ")=" << (acceleration * resolution_);
 	status = controller->pComm_->writeReadAck(cmd);
 
@@ -1065,6 +1131,12 @@ asynStatus SPiiPlusAxis::setPosition(double position)
 	int disableSetPos;
 	std::stringstream cmd;
 	static const char *functionName = "setPosition";
+	
+	if (pC_->commsOK_ == false)
+	{
+		// Don't allow setting the position if the controller was offline during initialization
+		return asynError;
+	}
 	
 	if (virtual_)
 	{
@@ -1097,6 +1169,12 @@ asynStatus SPiiPlusAxis::setEncoderOffset(double newEncoderOffset)
 	double oldEncoderOffset;
 	const char* sign;
 	static const char *functionName = "setEncoderOffset";
+	
+	if (pC_->commsOK_ == false)
+	{
+		// Don't allow setting the encoder offset if the controller was offline during initialization
+		return asynError;
+	}
 	
 	if (virtual_)
 	{
@@ -1134,6 +1212,12 @@ asynStatus SPiiPlusAxis::setEncoder2Offset(double newEncoder2Offset)
 	double oldEncoder2Offset;
 	const char* sign;
 	static const char *functionName = "setEncoder2Offset";
+	
+	if (pC_->commsOK_ == false)
+	{
+		// Don't allow setting the encoder offset if the controller was offline during initialization
+		return asynError;
+	}
 	
 	if (virtual_)
 	{
@@ -1183,6 +1267,12 @@ asynStatus SPiiPlusAxis::setClosedLoop(bool closedLoop)
 	asynStatus status=asynSuccess;
 	std::stringstream cmd;
 	
+	if (pC_->commsOK_ == false)
+	{
+		// Don't allow enabling motors if the controller was offline during initialization
+		return asynError;
+	}
+	
 	if (!dummy_ && !virtual_)
 	{
 		/*
@@ -1219,6 +1309,12 @@ asynStatus SPiiPlusAxis::home(double minVelocity, double maxVelocity, double acc
 	epicsFloat64 homingOffset;
 	epicsFloat64 homingCurrLimit;
 	static const char *functionName = "home";
+	
+	if (pC_->commsOK_ == false)
+	{
+		// Don't allow motion if the controller was offline during initialization
+		return asynError;
+	}
 	
 	if (virtual_)
 	{

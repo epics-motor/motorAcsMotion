@@ -252,6 +252,7 @@ public:
 	asynStatus readbackProfile();
 	
 	/* These are the methods that are new to this class */
+	asynStatus querySetupParameters();
 	void profileThread();
 	void assembleFullProfile(int numPoints);
 	void sanityCheckProfile();
@@ -344,6 +345,7 @@ protected:
 private:
 	SPiiPlusDrvUser_t *drvUser_;                          /** Drv user structure */
 	bool initialized_;                                    /** If initialized successfully */
+	bool commsOK_;                                        /** Controller communicated successfully during initialization */
 	double profileAccelTimes_[MAX_ACCEL_SEGMENTS];        /**< Array of times per profile acceleration point */
 	double profileDecelTimes_[MAX_ACCEL_SEGMENTS];        /**< Array of times per profile deceleration point */
 	double *fullProfileTimes_;                            /**< Array of times per profile point */
